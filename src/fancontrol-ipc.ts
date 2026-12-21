@@ -81,7 +81,7 @@ class Reader {
         }
     }
     take(n: number): Buffer {
-        if (this.pos + n > this.end) throw new RangeError("take");
+        if (n < 0 || this.pos + n > this.end) throw new RangeError("take");
         const b = this.buf.subarray(this.pos, this.pos + n);
         this.pos += n;
         return b;
@@ -93,6 +93,33 @@ function fields(buf: Buffer): Field[] {
     const out: Field[] = [];
     while (!r.done) out.push(r.field());
     return out;
+}
+
+/** Reads a numeric sensor value defensively across protobuf wire types. */
+function readSensorValue(f: Field): number | null {
+    if (f.wire === 5 && f.buf && f.buf.length >= 4) {
+        return f.buf.readFloatLE(0);
+    }
+    if (f.wire === 1 && f.buf && f.buf.length >= 8) {
+        return f.buf.readDoubleLE(0);
+    }
+    if (f.wire === 0 && f.num !== undefined) {
+        return f.num;
+    }
+    if (f.wire === 2 && f.buf && f.buf.length > 0) {
+        try {
+            for (const sub of fields(f.buf)) {
+                if (sub.no === 1) {
+                    if (sub.wire === 5 && sub.buf && sub.buf.length >= 4) return sub.buf.readFloatLE(0);
+                    if (sub.wire === 1 && sub.buf && sub.buf.length >= 8) return sub.buf.readDoubleLE(0);
+                    if (sub.wire === 0 && sub.num !== undefined) return sub.num;
+                }
+            }
+        } catch {
+            return null;
+        }
+    }
+    return null;
 }
 
 // ---------- transport ----------
@@ -151,7 +178,7 @@ function unframe(chunks: Buffer): Buffer {
     let pos = 0;
     while (pos + 4 <= chunks.length) {
         const len = chunks.readInt32LE(pos);
-        if (pos + 4 + len > chunks.length) break;
+        if (len < 0 || pos + 4 + len > chunks.length) break;
         parts.push(chunks.subarray(pos + 4, pos + 4 + len));
         pos += 4 + len;
     }
@@ -199,11 +226,11 @@ export async function getAllSensors(signal?: AbortSignal): Promise<FcSensor[]> {
         if (f.no !== 1 || !f.buf) continue;
         const s: FcSensor = { id: "", type: 0, name: "", origin: "", value: null };
         for (const p of fields(f.buf)) {
-            if (p.no === 1) s.id = p.buf!.toString("utf8");
+            if (p.no === 1 && p.buf) s.id = p.buf.toString("utf8");
             else if (p.no === 2) s.type = p.num ?? 0;
-            else if (p.no === 3) s.name = p.buf!.toString("utf8");
-            else if (p.no === 4) s.origin = p.buf!.toString("utf8");
-            else if (p.no === 5 && p.buf) s.value = p.buf.readFloatLE(0);
+            else if (p.no === 3 && p.buf) s.name = p.buf.toString("utf8");
+            else if (p.no === 4 && p.buf) s.origin = p.buf.toString("utf8");
+            else if (p.no === 5) s.value = readSensorValue(p);
         }
         if (s.id) list.push(s);
     }
